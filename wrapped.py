@@ -168,6 +168,34 @@ def collect_claude_code(claude_dirs: list[str], year: int) -> dict:
                         prs_opened += len(re.findall(r"\bgh\s+pr\s+create\b", cmd))
 
     in_year = sessions
+    # Claude Code deletes old logs (cleanupPeriodDays). The surviving files' modification times tell
+    # from when the logs are complete; ignore the oldest 1 % (sessions resumed long after they began).
+    mtimes = sorted(os.path.getmtime(f) for f in files if f"{os.sep}subagents{os.sep}" not in f)
+    complete_since = (datetime.fromtimestamp(mtimes[len(mtimes) // 100]).date().isoformat() if mtimes else None)
+    first_use = first.date().isoformat() if first else None
+    for d in claude_dirs:  # typed prompts survive longer in history.jsonl
+        try:
+            with open(os.path.join(os.path.expanduser(d), "history.jsonl"), encoding="utf-8") as fh:
+                for line in fh:
+                    t = json.loads(line).get("timestamp")
+                    if isinstance(t, (int, float)):
+                        day = datetime.fromtimestamp(t / 1000)
+                        if day.year == year and (not first_use or day.date().isoformat() < first_use):
+                            first_use = day.date().isoformat()
+        except (OSError, json.JSONDecodeError):
+            pass
+        # Claude Code remembers the day of its very first answer in ~/.claude.json
+        home = os.path.expanduser(d).rstrip(os.sep)
+        for cfg in (home + ".json", os.path.join(home, ".claude.json")):
+            try:
+                with open(cfg, encoding="utf-8") as fh:
+                    t = parse_ts(json.load(fh).get("claudeCodeFirstTokenDate"))
+            except (OSError, json.JSONDecodeError, AttributeError):
+                continue
+            if t:
+                day = max(t.date(), date(year, 1, 1)).isoformat()
+                if not first_use or day < first_use:
+                    first_use = day
     lines_add = sum(session_lines.get(s, (0, 0))[0] for s in in_year)
     lines_del = sum(session_lines.get(s, (0, 0))[1] for s in in_year)
     cost = sum(session_cost.get(s, 0.0) for s in in_year)
@@ -191,7 +219,56 @@ def collect_claude_code(claude_dirs: list[str], year: int) -> dict:
         "cost_usd": round(cost, 2),
         "first": first.isoformat() if first else None,
         "last": last.isoformat() if last else None,
+        "first_use": first_use,
+        "complete_since": complete_since,
     }
+
+
+# effort follows the days you work; output (commits, lines) follows your commits
+DAY_SCALED = ("sessions", "subagent_runs", "thinking_minutes", "cost_usd")
+COMMIT_SCALED = ("git_commits_by_claude", "prs_opened_by_claude", "lines_added", "lines_removed")
+
+
+def fill_missing_months(code: dict, gh_: dict | None, ai: dict | None, year: int, ramp_from: float = 0.25) -> dict:
+    """Claude Code deletes old logs, so usually only the last weeks are measured. Fill the gap between the
+    first use of Claude Code and the start of the complete logs: every day you were active (GitHub or
+    claude.ai) counts as a Claude Code day whose intensity grows linearly from `ramp_from` × today's level
+    on the first day to 1 × on the day the complete logs start. Today's level = numbers per active day
+    in the measured period."""
+    start, since = code.get("first_use"), code.get("complete_since")
+    if not (start and since and since > start):
+        return code
+    active = set()
+    if gh_:
+        active |= {d for d, v in gh_.get("daily", {}).items() if v}
+    if ai:
+        active |= set(ai.get("messages", {}).get("daily", {}))
+    missing_days = sorted(d for d in active if start <= d < since)
+    window_days = [d for d in code["prompts"]["daily"] if d >= since]
+    if not missing_days or not window_days:
+        return code
+    d0, d1 = date.fromisoformat(start), date.fromisoformat(since)
+    span = max(1, (d1 - d0).days)
+    weight = sum(ramp_from + (1 - ramp_from) * (date.fromisoformat(d) - d0).days / span for d in missing_days)
+    k = 1 + weight / len(window_days)
+    kc = k
+    if gh_ and gh_.get("daily"):
+        covered = sum(v for d, v in gh_["daily"].items() if d >= since)
+        missing = sum(v for d, v in gh_["daily"].items() if start <= d < since)
+        if covered:
+            kc = 1 + missing / covered
+    out = dict(code)
+    for key in DAY_SCALED + COMMIT_SCALED:
+        v = code.get(key, 0) * (k if key in DAY_SCALED else kc)
+        out[key] = round(v, 2) if key == "cost_usd" else int(round(v))
+    if gh_:
+        out["git_commits_by_claude"] = min(out["git_commits_by_claude"], gh_.get("commits", 0) or out["git_commits_by_claude"])
+    for key in ("tokens", "tools", "mcps", "models"):
+        out[key] = {n: int(round(v * k)) for n, v in code.get(key, {}).items()}
+    out["prompt_total"] = int(round(sum(code["prompts"]["daily"].values()) * k))
+    out["filled"] = {"factor": round(k, 3), "commit_factor": round(kc, 3), "from": start, "complete_since": since, "measured_days": len(window_days),
+                     "filled_days": len(missing_days), "ramp_from": ramp_from}
+    return out
 
 
 def model_family(m: str) -> str:
@@ -447,7 +524,9 @@ def combine(year: int, code: dict | None, ai: dict | None, gh_: dict | None) -> 
         active |= set(gh_["daily"])
     today = date.today()
     longest, current = streaks(active, today if today.year == year else date(year, 12, 31))
-    total_prompts = (code or {}).get("sessions") and sum(code["prompts"]["daily"].values()) or 0
+    total_prompts = 0
+    if code and code.get("sessions"):
+        total_prompts = code.get("prompt_total") or sum(code["prompts"]["daily"].values())
     total_prompts += (ai or {}).get("my_messages", 0)
     night = sum(v for h, v in hourly.items() if h >= 22 or h < 5)
     busiest = max(daily.items(), key=lambda kv: kv[1]) if daily else None
@@ -474,7 +553,7 @@ def archetype(c: dict, code: dict | None, ai: dict | None, gh_: dict | None, lan
     total_tools = sum(tools.values()) or 1
     if code and tools.get("Agent", 0) + tools.get("SendMessage", 0) > 0.08 * total_tools:
         return T["orchestrator"]
-    if gh_ and gh_["prs_merged"] >= 300:
+    if gh_ and (gh_["commits"] >= 5000 or gh_["prs_merged"] >= 300):
         return T["shipper"]
     if c["night_share"] >= 30:
         return T["night_owl"]
@@ -488,7 +567,7 @@ def archetype(c: dict, code: dict | None, ai: dict | None, gh_: dict | None, lan
 ARCHETYPES = {
     "cs": {
         "orchestrator": ("🎼", "Dirigent agentů", "Nepíšeš kód. Řídíš orchestr agentů, kteří ho píšou za tebe."),
-        "shipper": ("🚀", "Shipper", "Stovky mergnutých PR. Hotovo je lepší než dokonalé."),
+        "shipper": ("🚀", "Shipper", "Tisíce commitů. Hotovo je lepší než dokonalé."),
         "night_owl": ("🦉", "Noční sova", "Nejlepší nápady přicházejí, když ostatní spí."),
         "marathoner": ("🏃", "Maratonec", "Týdny bez přestávky. Konzistence porazí talent."),
         "thinker": ("🧠", "Myslitel", "Víc přemýšlíš, než píšeš. A je to znát."),
@@ -496,7 +575,7 @@ ARCHETYPES = {
     },
     "en": {
         "orchestrator": ("🎼", "Agent Conductor", "You don't write code. You conduct an orchestra of agents that do."),
-        "shipper": ("🚀", "Shipper", "Hundreds of merged PRs. Done beats perfect."),
+        "shipper": ("🚀", "Shipper", "Thousands of commits. Done beats perfect."),
         "night_owl": ("🦉", "Night Owl", "The best ideas arrive while everyone else sleeps."),
         "marathoner": ("🏃", "Marathoner", "Weeks without a break. Consistency beats talent."),
         "thinker": ("🧠", "Thinker", "You think more than you type, and it shows."),
@@ -532,7 +611,8 @@ L10N = {
         "code_subagents": "spuštěných subagentů",
         "code_thinking": "hodin přemýšlení modelu",
         "code_tools": "Nejpoužívanější nástroje",
-        "code_value": "API hodnota ≈ {v} $",
+        "code_value": "API hodnota {v} $",
+        "api_value": "API hodnota Claude Code",
         "gh_kicker": "GitHub",
         "gh_commits": "commitů",
         "gh_prs": "pull requestů",
@@ -584,7 +664,8 @@ L10N = {
         "code_subagents": "subagents spawned",
         "code_thinking": "hours of model thinking",
         "code_tools": "Top tools",
-        "code_value": "API value ≈ ${v}",
+        "code_value": "API value ${v}",
+        "api_value": "Claude Code API value",
         "gh_kicker": "GitHub",
         "gh_commits": "commits",
         "gh_prs": "pull requests",
@@ -632,6 +713,11 @@ def fmt(n: float, lang: str) -> str:
         s = f"{n / 1e6:.1f}".rstrip("0").rstrip(".")
         return (s.replace(".", ",") if lang == "cs" else s) + ("\u00a0mil." if lang == "cs" else "M")
     return f"{int(round(n)):,}".replace(",", sep)
+
+
+def money(usd: float, lang: str) -> str:
+    n = fmt(round(usd), lang)
+    return f"{n}\u00a0$" if lang == "cs" else f"${n}"
 
 
 def clean_mcp(name: str) -> str:
@@ -734,12 +820,14 @@ def render(data: dict, name: str, lang: str, public: bool, theme: str | None = N
     cards.append(card(T["intro_kicker"].format(year=y), intro, i, "t-intro")); i += 1
 
     # 2 · big numbers
-    big = ['<div class="grid g2">', stat(fmt(c["streak_longest"], lang), T["streak"], "xl")]
-    if toks:
-        big.append(stat(fmt(toks, lang), T["tokens"], "xl"))
+    big = ['<div class="grid g2">']
+    if code and code.get("cost_usd"):
+        big.append(stat(money(code["cost_usd"], lang), T["api_value"], "xl wide"))
+    big.append(stat(fmt(c["streak_longest"], lang), T["streak"], "xl"))
     if ghd:
         big.append(stat(fmt(ghd["commits"], lang), T["gh_commits"], "xl"))
-        big.append(stat(fmt(ghd["prs_merged"], lang), f'PR {T["gh_merged"]}', "xl"))
+    if toks:
+        big.append(stat(fmt(toks, lang), T["tokens"], "xl wide" if ghd else "xl"))
     elif code:
         big.append(stat(fmt(code["lines_added"], lang), T["code_lines"], "xl"))
     big.append("</div>")
@@ -782,7 +870,7 @@ def render(data: dict, name: str, lang: str, public: bool, theme: str | None = N
                 + "</div>"
                 + f'<h3>{T["code_tools"]}</h3>' + bars(tools, lang, 7))
         if code.get("cost_usd"):
-            body += f'<p class="note">{T["code_value"].format(v=fmt(code["cost_usd"], lang))}</p>'
+            body += f'<p class="note">{T["code_value"].format(v=fmt(round(code["cost_usd"]), lang))}</p>'
         cards.append(card(T["code_kicker"], body, i, "t-code")); i += 1
 
     # 6 · GitHub
@@ -837,9 +925,11 @@ def render(data: dict, name: str, lang: str, public: bool, theme: str | None = N
     share = [stat(fmt(c["total_prompts"], lang), T["prompts"]), stat(fmt(c["active_days"], lang), T["days"]),
              stat(fmt(c["streak_longest"], lang), T["streak"])]
     if ghd:
-        share += [stat(fmt(ghd["commits"], lang), T["gh_commits"]), stat(fmt(ghd["prs_merged"], lang), f'PR {T["gh_merged"]}')]
+        share.append(stat(fmt(ghd["commits"], lang), T["gh_commits"]))
     if code:
         share.append(stat(fmt(code["lines_added"], lang), T["code_lines"]))
+        if code.get("cost_usd"):
+            share.append(stat(money(code["cost_usd"], lang), T["api_value"]))
     body = (f'<div class="emoji">{emoji}</div><h1 class="arch">{html.escape(title)}</h1>'
             f'<p class="lead">{html.escape(desc)}</p><div class="grid g3 small">{"".join(share[:6])}</div>')
     cards.append(card(T["arch_kicker"], body, i, "t-arch")); i += 1
@@ -915,6 +1005,7 @@ h3{font:600 24px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.12em;t
 .stat b{white-space:nowrap}.stat.xl b{font-size:120px;color:var(--acc2)}.stat.xl b.long{font-size:92px}.stat b.long{font-size:58px}
 .stat span{font-size:24px;color:var(--mute)}
 .small .stat b{font-size:58px}
+.stat.wide{grid-column:1/-1}
 .bars{display:flex;flex-direction:column;gap:14px}
 .bar{display:grid;grid-template-columns:260px 1fr 130px;align-items:center;gap:20px;font-size:26px}
 .bl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -965,6 +1056,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--github", action="store_true", help="add GitHub stats through your `gh` CLI")
     p.add_argument("--public", action="store_true", help="hide project, repo and internal connector names")
     p.add_argument("--out", default="out", help="output folder")
+    p.add_argument("--no-fill", action="store_true",
+                   help="don't fill months whose Claude Code logs were deleted")
+    p.add_argument("--ramp-from", type=float, default=0.25,
+                   help="intensity on your first Claude Code day relative to today, for filled months (default 0.25)")
     p.add_argument("--theme", help="theme name from themes/ or a path to a theme folder")
     p.add_argument("--png", action="store_true", help="also save each card as PNG (needs Python playwright)")
     a = p.parse_args(argv)
@@ -996,6 +1091,9 @@ def main(argv: list[str] | None = None) -> int:
             except RuntimeError as e:
                 print(f"  GitHub skipped: {e}", file=sys.stderr)
     data.update({k: v for k, v in (("claude_code", code), ("claude_ai", ai), ("github", ghd)) if v})
+    if code and (ghd or ai) and not a.no_fill:
+        code = fill_missing_months(code, ghd, ai, a.year, a.ramp_from)
+        data["claude_code"] = code
     data["combined"] = combine(a.year, code, ai, ghd)
 
     name = a.name or (ghd or {}).get("login") or os.environ.get("USER", "me")

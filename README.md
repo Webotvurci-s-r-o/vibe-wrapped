@@ -84,6 +84,7 @@ Read the code before running it: it's one file, ~1,000 lines, standard library o
 - **Lines written by Claude** and **API value** come from Claude Code's own per-session `cost-state` records. The API value is what the tokens would cost on the pay-as-you-go API, not what you paid on a subscription.
 - **Tokens** include prompt-cache reads, which is why the number is huge.
 - Claude Code deletes local logs after 30 days by default (`cleanupPeriodDays`). Set it higher in `~/.claude/settings.json` if you want a full year next time.
+- **Filling deleted months:** the Claude Code numbers for months whose logs are gone are filled in. The first day of use comes from `~/.claude.json` / `history.jsonl`; every day you were active on GitHub or claude.ai since then counts as a Claude Code day, with intensity growing linearly from `--ramp-from` (default 0.25) of today's level to the full level where the complete logs start. Today's level = each number per active day in the measured period. Output numbers (commits and lines written by Claude) follow your GitHub commits instead of days. Details land in `stats-YEAR.json` under `claude_code.filled`; turn it off with `--no-fill`.
 - GitHub search caps detailed PR data at 1,000 PRs; counts are exact.
 
 ## License
