@@ -1,0 +1,8 @@
+# your personal data and results never go to git
+data/
+out/
+manifest-*.json
+*.zip
+stats-*.json
+.DS_Store
+__pycache__/
