@@ -39,12 +39,19 @@ python3 wrapped.py \
 | `--year 2026` | year to analyse (default: current) |
 | `--lang cs\|en` | card language (default `cs`) |
 | `--public` | share-safe version: no project names, no repo names, unknown MCP connectors grouped as "other" |
+| `--theme NAME\|DIR` | visual theme: a folder in `themes/` or your own (see [themes/webotvurci](themes/webotvurci)) |
 | `--png` | also save every card as PNG (needs `pip install playwright && playwright install chromium`) |
 | `--claude-dir DIR` | other Claude Code config dir (repeatable) |
 | `--code-json FILE` | merge stats collected on another machine (see below) |
 | `--out DIR` | output folder (default `out/`) |
 
 Without `--public` you also get `out/stats-YEAR.json` with all numbers.
+
+### Your own look
+
+A theme is a folder with a `theme.css` that overrides the default styles. Files referenced with `url("…")`
+(fonts, logo, background) are inlined as data URIs, so the page stays offline. Example:
+`python3 wrapped.py --theme webotvurci` or `--theme ./my-theme`.
 
 ### More machines
 

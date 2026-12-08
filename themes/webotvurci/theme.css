@@ -1,0 +1,80 @@
+/* Webotvůrci theme · brand of www.webotvurci.cz
+   Navy night sea, mint accents, Plus Jakarta Sans 900 headlines, Aleo body. */
+
+@font-face{font-family:"Plus Jakarta Sans";font-style:normal;font-weight:200 900;font-display:block;
+  src:url("plus-jakarta-sans-normal-latin-ext.woff2") format("woff2");
+  unicode-range:U+0100-02AF,U+0304,U+0308,U+0329,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Plus Jakarta Sans";font-style:normal;font-weight:200 900;font-display:block;
+  src:url("plus-jakarta-sans-normal-latin.woff2") format("woff2");
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Aleo";font-style:normal;font-weight:100 900;font-display:block;
+  src:url("aleo-normal-latin-ext.woff2") format("woff2");
+  unicode-range:U+0100-02AF,U+0304,U+0308,U+0329,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Aleo";font-style:normal;font-weight:100 900;font-display:block;
+  src:url("aleo-normal-latin.woff2") format("woff2");
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+:root{--bg:#000B22;--ink:#FFFFFF;--mute:#9AA6BD;--line:#1B2E56;--acc:#6AEACA;--acc2:#6AEACA;--acc3:#205AEE;
+  --panel:#0F234D;--blue:#205AEE}
+body{background:#00061a;font-family:"Aleo",Georgia,serif}
+
+/* card = a piece of the night-sea map from the site hero, sea waves at the bottom */
+.card{background:var(--bg) url("bg.webp") no-repeat;background-size:auto 100%;border-radius:24px;
+  padding:110px 88px 250px}
+.card:nth-of-type(3n+1){background-position:0% 0}
+.card:nth-of-type(3n+2){background-position:100% 0}
+.card:nth-of-type(3n){background-position:62% 0}
+.card::before{display:none}
+.card::after{content:"";position:absolute;left:0;right:0;bottom:0;height:200px;
+  background:url("waves.svg") no-repeat center bottom/2140px 200px;pointer-events:none}
+
+/* typography */
+h1,h2,h3,.kicker,.stat b,.bar,.emoji+h1{font-family:"Plus Jakarta Sans",system-ui,sans-serif}
+h1{font-weight:900;text-transform:uppercase;letter-spacing:-.01em;font-size:118px;line-height:.98}
+h1 em{color:var(--acc)}
+h2{font-weight:900;text-transform:uppercase;letter-spacing:-.005em;font-size:72px;line-height:1.02}
+h3{font-family:"Plus Jakarta Sans",sans-serif;font-weight:800;letter-spacing:.08em;color:var(--mute);font-size:24px}
+.kicker{font-weight:800;letter-spacing:.16em;color:var(--acc);font-size:26px;display:flex;align-items:center;gap:16px}
+.kicker::before{content:"";width:44px;height:44px;border-radius:50%;flex:none;
+  border:2px dashed #2D4473;background:radial-gradient(circle,var(--blue) 0 7px,transparent 8px)}
+.lead{font-family:"Aleo",serif;color:#B9C5DD;font-size:34px;line-height:1.4}
+
+/* stats as the site's dark tiles */
+.grid{gap:22px}
+.stat{background:rgba(15,35,77,.72);border:1px solid #1B2E56;border-top:1px solid #1B2E56;border-radius:16px;
+  padding:26px 28px 24px;backdrop-filter:blur(2px)}
+.stat b{font-weight:900;color:#fff}
+.stat.xl b{color:var(--acc)}
+.stat span{font-family:"Aleo",serif;color:#B9C5DD}
+
+/* bars: brand blue → mint */
+.bar{font-weight:700}
+.bl{font-family:"Plus Jakarta Sans",sans-serif}
+.bt{background:#0F234D;border:1px solid #1B2E56}
+.bt i{background:linear-gradient(90deg,#205AEE,#6AEACA)}
+.bv{font-family:"Plus Jakarta Sans",sans-serif;font-weight:700;color:#B9C5DD}
+
+/* charts */
+.cols rect{fill:#1B2E56}.cols rect.hi{fill:#6AEACA}
+.cols text,.heat text{fill:#9AA6BD;font-family:"Plus Jakarta Sans",sans-serif;font-weight:700}
+.heat .l0{fill:#0F234D}.heat .l1{fill:#1B2E56}.heat .l2{fill:#205AEE}.heat .l3{fill:#4ABFA2}.heat .l4{fill:#6AEACA}
+.legend{font-family:"Plus Jakarta Sans",sans-serif}
+.legend .l0{background:#0F234D}.legend .l1{background:#1B2E56}.legend .l2{background:#205AEE}
+.legend .l3{background:#4ABFA2}.legend .l4{background:#6AEACA}
+.note{font-family:"Aleo",serif;color:#9AA6BD}
+
+/* archetype: like the site's mint CTA button */
+.arch{color:var(--acc);font-size:104px}
+.emoji{width:150px;height:150px;border-radius:50%;border:2px dashed #2D4473;display:flex;align-items:center;
+  justify-content:center;font-size:84px;background:rgba(15,35,77,.8)}
+
+/* footer sits on the front wave */
+footer{bottom:46px;z-index:2;display:flex;align-items:center;gap:22px;font-family:"Plus Jakarta Sans",sans-serif;
+  font-weight:700;letter-spacing:.02em;color:#B9C5DD;font-size:18px;white-space:nowrap}
+footer::before{content:"";width:203px;height:41px;flex:none;background:url("logo.svg") no-repeat center/contain}
+footer::after{content:"webotvurci.cz";margin-left:auto;background:var(--acc);color:#000B22;border-radius:8px;
+  padding:12px 20px;font-weight:800;text-transform:uppercase;letter-spacing:.04em}
+
+/* big logo on the intro and the last card */
+.t-intro::before{display:block;content:"";position:absolute;inset:96px auto auto 88px;width:340px;height:69px;
+  background:url("logo.svg") no-repeat left center/contain;border-radius:0}

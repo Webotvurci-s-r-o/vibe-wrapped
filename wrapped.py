@@ -364,10 +364,12 @@ def gh(*args: str) -> str:
         r = subprocess.run(["gh", *args], capture_output=True, text=True)
         if r.returncode == 0:
             return r.stdout
-        if "rate limit" not in (r.stderr + r.stdout).lower() or attempt == 3:
-            raise subprocess.CalledProcessError(r.returncode, ["gh", *args], r.stdout, r.stderr)
-        print("  GitHub rate limit, waiting 30 s…", file=sys.stderr)
-        time.sleep(30)
+        err = (r.stderr or r.stdout).strip()
+        if attempt == 3 or "auth" in err.lower() and "rate" not in err.lower():
+            raise RuntimeError(f"gh {args[0]} {args[1] if len(args) > 1 else ''}: {err[:300]}")
+        wait = 30 if "rate limit" in err.lower() else 5 * (attempt + 1)
+        print(f"  GitHub: {err[:120]} – retry in {wait} s", file=sys.stderr)
+        time.sleep(wait)
     return ""
 
 
@@ -715,7 +717,7 @@ def card(kicker: str, body: str, idx: int, theme: str = "") -> str:
             f'{body}<footer>{{FOOTER}}</footer></section>')
 
 
-def render(data: dict, name: str, lang: str, public: bool) -> str:
+def render(data: dict, name: str, lang: str, public: bool, theme: str | None = None) -> str:
     T = L10N[lang]
     c, code, ai, ghd = data["combined"], data.get("claude_code"), data.get("claude_ai"), data.get("github")
     y = c["year"]
@@ -844,8 +846,41 @@ def render(data: dict, name: str, lang: str, public: bool) -> str:
 
     footer = html.escape(f'{name} · {T["footer"]}')
     page = PAGE.replace("{TITLE}", html.escape(T["title"].format(name=name, year=y)))
+    page = page.replace("{THEME}", load_theme(theme))
     page = page.replace("{LANG}", lang).replace("{CARDS}", "\n".join(cards)).replace("{FOOTER}", footer)
     return page
+
+
+THEMES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "themes")
+MIME = {".woff2": "font/woff2", ".woff": "font/woff", ".svg": "image/svg+xml", ".webp": "image/webp",
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+def load_theme(theme: str | None) -> str:
+    """A theme is a folder with theme.css; files it references with url("…") are inlined as data URIs,
+    so the page still makes no network requests."""
+    if not theme:
+        return ""
+    import base64
+    folder = theme if os.path.isdir(theme) else os.path.join(THEMES_DIR, theme)
+    css_path = os.path.join(folder, "theme.css")
+    if not os.path.isfile(css_path):
+        raise SystemExit(f"theme not found: {theme} (looked for {css_path})")
+    css = open(css_path, encoding="utf-8").read()
+
+    def inline(m: re.Match) -> str:
+        ref = m.group(2)
+        if ref.startswith(("data:", "http:", "https:", "//")):
+            return "url()"  # remote assets are dropped on purpose
+        f = os.path.join(folder, ref)
+        mime = MIME.get(os.path.splitext(f)[1].lower())
+        if not mime or not os.path.isfile(f):
+            raise SystemExit(f"theme asset missing: {f}")
+        data = base64.b64encode(open(f, "rb").read()).decode()
+        return f'url("data:{mime};base64,{data}")'
+
+    css = re.sub(r"""url\((['"]?)([^'")]+)\1\)""", inline, css)
+    return f"<style>{css}</style>"
 
 
 def fmt_date(iso: str, lang: str) -> str:
@@ -856,7 +891,7 @@ def fmt_date(iso: str, lang: str) -> str:
 PAGE = """<!DOCTYPE html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">
 <title>{TITLE}</title>
 <style>
 :root{--bg:#0d0c0b;--ink:#f6f1e7;--mute:#a59d8f;--line:#2b2824;--acc:#ff7a45;--acc2:#ffd166;--acc3:#7bdff2}
@@ -900,7 +935,7 @@ footer{position:absolute;left:88px;right:88px;bottom:56px;font:500 20px/1 ui-mon
 .t-intro{--glow:#ff7a4555;justify-content:center}.t-intro .grid{margin-top:40px}
 .t-big{justify-content:center}.t-gh{--glow:#7bdff233}.t-ai{--glow:#ffd16633}.t-arch{--glow:#ffd16644;justify-content:center}
 .t-heat{justify-content:center}
-</style></head><body>
+</style>{THEME}</head><body>
 {CARDS}
 </body></html>
 """
@@ -930,6 +965,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--github", action="store_true", help="add GitHub stats through your `gh` CLI")
     p.add_argument("--public", action="store_true", help="hide project, repo and internal connector names")
     p.add_argument("--out", default="out", help="output folder")
+    p.add_argument("--theme", help="theme name from themes/ or a path to a theme folder")
     p.add_argument("--png", action="store_true", help="also save each card as PNG (needs Python playwright)")
     a = p.parse_args(argv)
 
@@ -948,19 +984,28 @@ def main(argv: list[str] | None = None) -> int:
     ghd = None
     if a.github:
         print("· GitHub…", file=sys.stderr)
-        try:
-            ghd = collect_github(a.year)
-        except (RuntimeError, subprocess.CalledProcessError) as e:
-            print(f"  GitHub skipped: {e}", file=sys.stderr)
+        cache = os.path.join(a.out, f".github-cache-{a.year}.json")
+        if os.path.isfile(cache) and (datetime.now().timestamp() - os.path.getmtime(cache)) < 6 * 3600:
+            ghd = json.load(open(cache))
+            print("  (cached, < 6 h old; delete it to refresh)", file=sys.stderr)
+        else:
+            try:
+                ghd = collect_github(a.year)
+                os.makedirs(a.out, exist_ok=True)
+                json.dump(ghd, open(cache, "w"))
+            except RuntimeError as e:
+                print(f"  GitHub skipped: {e}", file=sys.stderr)
     data.update({k: v for k, v in (("claude_code", code), ("claude_ai", ai), ("github", ghd)) if v})
     data["combined"] = combine(a.year, code, ai, ghd)
 
     name = a.name or (ghd or {}).get("login") or os.environ.get("USER", "me")
     os.makedirs(a.out, exist_ok=True)
     suffix = "-public" if a.public else ""
+    if a.theme:
+        suffix += "-" + os.path.basename(a.theme.rstrip("/"))
     html_path = os.path.join(a.out, f"wrapped-{a.year}{suffix}.html")
     with open(html_path, "w", encoding="utf-8") as fh:
-        fh.write(render(data, name, a.lang, a.public))
+        fh.write(render(data, name, a.lang, a.public, a.theme))
     if not a.public:
         with open(os.path.join(a.out, f"stats-{a.year}.json"), "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=1)
